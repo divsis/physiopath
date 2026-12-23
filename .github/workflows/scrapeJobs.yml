@@ -1,0 +1,33 @@
+name: Scrape Government Physiotherapy Jobs
+
+on:
+  schedule:
+    - cron: "0 */12 * * *" # Runs twice a day (UTC)
+  workflow_dispatch: # Allows manual "Run workflow" testing in GitHub
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests beautifulsoup4 feedparser
+
+      - name: Run PHYSIOPATH job monitor
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          JOB_SOURCES_JSON: ${{ secrets.JOB_SOURCES_JSON }}
+        run: python scripts/scrape_govt_jobs.py

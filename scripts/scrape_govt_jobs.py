@@ -1,0 +1,195 @@
+import hashlib
+import json
+import os
+import re
+import sys
+from typing import Any
+from urllib.parse import urljoin
+
+import feedparser
+import requests
+from bs4 import BeautifulSoup
+
+KEYWORDS = (
+    "physiotherap",
+    "physio",
+    "mpt",
+    "bpt",
+    "occupational therap",
+    "rehabilitation",
+)
+
+DEFAULT_SOURCES = [
+    # Replace/expand with verified RSS feeds or official recruitment pages
+    {
+        "name": "Example RSS Source",
+        "organization": "Official Portal",
+        "state": "India",
+        "type": "rss",
+        "url": "https://example.com/recruitment.rss",
+    }
+]
+
+
+def env_required(name: str) -> str:
+    val = os.environ.get(name, "").strip()
+    if not val:
+        print(f"Missing required environment variable: {name}", file=sys.stderr)
+        sys.exit(1)
+    return val
+
+
+def is_physio_relevant(text: str) -> bool:
+    lowered = text.lower()
+    return any(k in lowered for k in KEYWORDS)
+
+
+def normalize_url(url: str) -> str:
+    return url.strip().split("#")[0]
+
+
+def load_sources() -> list[dict[str, str]]:
+    raw = os.environ.get("JOB_SOURCES_JSON", "").strip()
+    if not raw:
+        return DEFAULT_SOURCES
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list):
+        raise ValueError("JOB_SOURCES_JSON must be a JSON array")
+    return parsed
+
+
+def supabase_headers(service_key: str) -> dict[str, str]:
+    return {
+        "apikey": service_key,
+        "Authorization": f"Bearer {service_key}",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal",
+    }
+
+
+def fetch_existing_urls(supabase_url: str, service_key: str) -> set[str]:
+    endpoint = f"{supabase_url.rstrip('/')}/rest/v1/govt_jobs"
+    params = {"select": "source_url,apply_url", "limit": "5000"}
+    resp = requests.get(endpoint, headers=supabase_headers(service_key), params=params, timeout=20)
+    resp.raise_for_status()
+
+    seen: set[str] = set()
+    for row in resp.json():
+        for key in ("source_url", "apply_url"):
+            val = row.get(key)
+            if val:
+                seen.add(normalize_url(val))
+    return seen
+
+
+def parse_rss_source(source: dict[str, str]) -> list[dict[str, Any]]:
+    feed = feedparser.parse(source["url"])
+    items: list[dict[str, Any]] = []
+    for entry in feed.entries:
+        title = re.sub(r"\s+", " ", (entry.get("title") or "")).strip()
+        link = normalize_url(entry.get("link") or "")
+        summary = BeautifulSoup(entry.get("summary") or "", "html.parser").get_text(" ", strip=True)
+        if not title or not link:
+            continue
+        if not is_physio_relevant(f"{title} {summary}"):
+            continue
+        items.append(
+            {
+                "designation": title[:240],
+                "organization": source["organization"],
+                "state": source.get("state", "India"),
+                "vacancies": None,
+                "qualification": "See official notification",
+                "salary_min": None,
+                "salary_max": None,
+                "pay_level": None,
+                "last_date": None,
+                "status": "OPEN",
+                "notification_pdf_url": link if link.lower().endswith(".pdf") else None,
+                "apply_url": link,
+                "source_url": source["url"],
+                "verification_status": "AWAITING_VERIFICATION",
+            }
+        )
+    return items
+
+
+def parse_html_source(source: dict[str, str]) -> list[dict[str, Any]]:
+    resp = requests.get(
+        source["url"],
+        headers={"User-Agent": "PHYSIOPATH-Monitor/1.0 (+https://github.com)"},
+        timeout=25,
+    )
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+    items: list[dict[str, Any]] = []
+
+    for anchor in soup.find_all("a", href=True):
+        text = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True))
+        href = normalize_url(urljoin(source["url"], anchor["href"]))
+        if len(text) < 8 or not is_physio_relevant(f"{text} {href}"):
+            continue
+        items.append(
+            {
+                "designation": text[:240],
+                "organization": source["organization"],
+                "state": source.get("state", "India"),
+                "vacancies": None,
+                "qualification": "See official notification",
+                "salary_min": None,
+                "salary_max": None,
+                "pay_level": None,
+                "last_date": None,
+                "status": "OPEN",
+                "notification_pdf_url": href if href.lower().endswith(".pdf") else None,
+                "apply_url": href,
+                "source_url": source["url"],
+                "verification_status": "AWAITING_VERIFICATION",
+            }
+        )
+    return items
+
+
+def insert_jobs(supabase_url: str, service_key: str, rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return 0
+    endpoint = f"{supabase_url.rstrip('/')}/rest/v1/govt_jobs"
+    resp = requests.post(endpoint, headers=supabase_headers(service_key), json=rows, timeout=25)
+    resp.raise_for_status()
+    return len(rows)
+
+
+def main() -> None:
+    supabase_url = env_required("SUPABASE_URL")
+    service_key = env_required("SUPABASE_SERVICE_ROLE_KEY")
+    sources = load_sources()
+
+    existing_urls = fetch_existing_urls(supabase_url, service_key)
+    batch_seen: set[str] = set()
+    new_rows: list[dict[str, Any]] = []
+
+    for source in sources:
+        source_type = source.get("type", "html").lower()
+        try:
+            candidates = (
+                parse_rss_source(source) if source_type == "rss" else parse_html_source(source)
+            )
+        except Exception as exc:
+            print(f"[WARN] Failed source {source.get('name', source['url'])}: {exc}", file=sys.stderr)
+            continue
+
+        for row in candidates:
+            dedupe_key = normalize_url(row["apply_url"] or row["source_url"])
+            digest = hashlib.sha256(f"{dedupe_key}|{row['designation']}".encode()).hexdigest()
+            if dedupe_key in existing_urls or digest in batch_seen:
+                continue
+            batch_seen.add(digest)
+            existing_urls.add(dedupe_key)
+            new_rows.append(row)
+
+    inserted = insert_jobs(supabase_url, service_key, new_rows)
+    print(f"Inserted {inserted} new AWAITING_VERIFICATION job(s).")
+
+
+if __name__ == "__main__":
+    main()
