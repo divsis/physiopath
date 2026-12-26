@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { AppShell } from "@/components/AppShell";
 import { createClient } from "@/lib/supabase/client";
 import type { MptCollege } from "@/types/physiopath";
 
@@ -51,6 +52,7 @@ export default function CompareCollegesPage() {
   const compared = allColleges.filter((c) => selectedIds.includes(c.id));
 
   return (
+    <AppShell>
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-bold text-navy">MPT College Comparison (Up to 4)</h2>
@@ -151,5 +153,6 @@ export default function CompareCollegesPage() {
         </div>
       )}
     </div>
+    </AppShell>
   );
 }

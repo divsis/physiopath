@@ -1,0 +1,10 @@
+beautifulsoup4
+feedparser
+ftfy
+python-dotenv
+requests
+
+# Optional 403 fallbacks:
+# curl_cffi
+# playwright
+# After installing playwright: python -m playwright install chromium

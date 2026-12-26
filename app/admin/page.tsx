@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { AppShell } from "@/components/AppShell";
 import { createClient } from "@/lib/supabase/client";
 import type { GovtJob } from "@/types/physiopath";
 
@@ -61,18 +62,25 @@ export default function AdminVerificationPage() {
   }
 
   if (authorized === null) {
-    return <p className="text-sm text-slate-500">Checking admin permissions…</p>;
+    return (
+      <AppShell isAdmin>
+        <p className="text-sm text-slate-500">Checking admin permissions…</p>
+      </AppShell>
+    );
   }
 
   if (!authorized) {
     return (
-      <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800">
-        Access denied. This verification queue requires an <code>admin</code> profile role.
-      </div>
+      <AppShell>
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800">
+          Access denied. This verification queue requires an <code>admin</code> profile role.
+        </div>
+      </AppShell>
     );
   }
 
   return (
+    <AppShell isAdmin>
     <div className="space-y-5">
       <div>
         <h2 className="text-xl font-bold text-navy">Admin Verification Queue</h2>
@@ -148,5 +156,6 @@ export default function AdminVerificationPage() {
         </div>
       )}
     </div>
+    </AppShell>
   );
 }

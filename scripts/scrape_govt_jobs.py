@@ -5,10 +5,15 @@ import re
 import sys
 from typing import Any
 from urllib.parse import urljoin
+import getpass
 
 import feedparser
 import requests
 from bs4 import BeautifulSoup
+from dotenv import load_dotenv
+from ftfy import fix_text
+
+load_dotenv()
 
 KEYWORDS = (
     "physiotherap",
@@ -17,7 +22,22 @@ KEYWORDS = (
     "bpt",
     "occupational therap",
     "rehabilitation",
+    "फिजियोथेरेपी",
+    "फिजियो",
+    "एमपीटी",
+    "बीपीटी",
+    "व्यावसायिक चिकित्सा",
+    "पुनर्वास",
+    "भौतिक चिकित्स",
 )
+
+
+def clean_text(text: str) -> str:
+    """Repair mojibake and normalize Unicode while preserving Devanagari."""
+    repaired = fix_text(text or "", normalization="NFC")
+    repaired = re.sub(r"[\u0000-\u0008\u000b\u000c\u000e-\u001f]", "", repaired)
+    return re.sub(r"\s+", " ", repaired).strip()
+
 
 DEFAULT_SOURCES = [
     # Replace/expand with verified RSS feeds or official recruitment pages
@@ -31,8 +51,13 @@ DEFAULT_SOURCES = [
 ]
 
 
-def env_required(name: str) -> str:
+def env_required(name: str, prompt: bool = False) -> str:
     val = os.environ.get(name, "").strip()
+    if not val and prompt:
+        try:
+            val = getpass.getpass(f"Enter {name}: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            val = ""
     if not val:
         print(f"Missing required environment variable: {name}", file=sys.stderr)
         sys.exit(1)
@@ -40,8 +65,8 @@ def env_required(name: str) -> str:
 
 
 def is_physio_relevant(text: str) -> bool:
-    lowered = text.lower()
-    return any(k in lowered for k in KEYWORDS)
+    lowered = clean_text(text).lower()
+    return any(k.lower() in lowered for k in KEYWORDS)
 
 
 def normalize_url(url: str) -> str:
@@ -52,7 +77,15 @@ def load_sources() -> list[dict[str, str]]:
     raw = os.environ.get("JOB_SOURCES_JSON", "").strip()
     if not raw:
         return DEFAULT_SOURCES
-    parsed = json.loads(raw)
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(
+            "Invalid JOB_SOURCES_JSON in .env (use a JSON array on one line). "
+            "Using the default source.",
+            file=sys.stderr,
+        )
+        return DEFAULT_SOURCES
     if not isinstance(parsed, list):
         raise ValueError("JOB_SOURCES_JSON must be a JSON array")
     return parsed
@@ -86,9 +119,9 @@ def parse_rss_source(source: dict[str, str]) -> list[dict[str, Any]]:
     feed = feedparser.parse(source["url"])
     items: list[dict[str, Any]] = []
     for entry in feed.entries:
-        title = re.sub(r"\s+", " ", (entry.get("title") or "")).strip()
+        title = clean_text(entry.get("title") or "")
         link = normalize_url(entry.get("link") or "")
-        summary = BeautifulSoup(entry.get("summary") or "", "html.parser").get_text(" ", strip=True)
+        summary = clean_text(BeautifulSoup(entry.get("summary") or "", "html.parser").get_text(" ", strip=True))
         if not title or not link:
             continue
         if not is_physio_relevant(f"{title} {summary}"):
@@ -121,11 +154,11 @@ def parse_html_source(source: dict[str, str]) -> list[dict[str, Any]]:
         timeout=25,
     )
     resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
+    soup = BeautifulSoup(resp.content, "html.parser")
     items: list[dict[str, Any]] = []
 
     for anchor in soup.find_all("a", href=True):
-        text = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True))
+        text = clean_text(anchor.get_text(" ", strip=True))
         href = normalize_url(urljoin(source["url"], anchor["href"]))
         if len(text) < 8 or not is_physio_relevant(f"{text} {href}"):
             continue
@@ -159,9 +192,52 @@ def insert_jobs(supabase_url: str, service_key: str, rows: list[dict[str, Any]])
     return len(rows)
 
 
+def repair_existing_designations(supabase_url: str, service_key: str) -> int:
+    endpoint = f"{supabase_url.rstrip('/')}/rest/v1/govt_jobs"
+    headers = supabase_headers(service_key)
+    resp = requests.get(
+        endpoint,
+        headers=headers,
+        params={"select": "id,designation", "limit": "5000"},
+        timeout=20,
+    )
+    resp.raise_for_status()
+
+    repaired_count = 0
+    for row in resp.json():
+        original = row.get("designation") or ""
+        repaired = clean_text(original)
+        if repaired == original:
+            continue
+        update = requests.patch(
+            endpoint,
+            headers=headers,
+            params={"id": f"eq.{row['id']}"},
+            json={"designation": repaired[:240]},
+            timeout=20,
+        )
+        update.raise_for_status()
+        repaired_count += 1
+    return repaired_count
+
+
 def main() -> None:
-    supabase_url = env_required("SUPABASE_URL")
-    service_key = env_required("SUPABASE_SERVICE_ROLE_KEY")
+    supabase_url = os.environ.get("SUPABASE_URL", "").strip()
+    if not supabase_url:
+        supabase_url = os.environ.get("NEXT_PUBLIC_SUPABASE_URL", "").strip()
+    if not supabase_url:
+        print(
+            "Missing required environment variable: SUPABASE_URL or NEXT_PUBLIC_SUPABASE_URL",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    service_key = env_required("SUPABASE_SERVICE_ROLE_KEY", prompt=True)
+
+    repaired = repair_existing_designations(supabase_url, service_key)
+    if repaired:
+        print(f"Repaired {repaired} existing designation(s).")
+
     sources = load_sources()
 
     existing_urls = fetch_existing_urls(supabase_url, service_key)

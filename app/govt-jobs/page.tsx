@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { AppShell } from "@/components/AppShell";
 import { createClient } from "@/lib/supabase/client";
 import type { GovtJob, JobStatus } from "@/types/physiopath";
 
@@ -53,12 +54,13 @@ export default function GovtJobsPage() {
   }, [stateFilter, qualification, minSalary, status, supabase]);
 
   return (
+    <AppShell>
     <div className="space-y-5">
       <div>
         <h2 className="text-xl font-bold text-navy">Government Physiotherapy Jobs</h2>
-        <p className="text-sm text-slate-600">
+        {/* <p className="text-sm text-slate-600">
           Verified notifications only. Filtered live via Supabase.
-        </p>
+        </p> */}
       </div>
 
       <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -162,5 +164,6 @@ export default function GovtJobsPage() {
         </div>
       )}
     </div>
+    </AppShell>
   );
 }
