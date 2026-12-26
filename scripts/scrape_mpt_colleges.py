@@ -32,8 +32,52 @@ KEYWORDS = (
 )
 
 INSTITUTION_KEYWORDS = (
-    "college", "university", "institute", "school", "academy",
-    "hospital", "medical", "campus", "centre", "center", "faculty", "department",
+    "college",
+    "university",
+    "institute",
+    "school",
+    "academy",
+    "hospital",
+    "medical",
+    "campus",
+    "centre",
+    "center",
+    "faculty",
+    "department",
+)
+
+NON_COLLEGE_PREFIXES = (
+    "neurology",
+    "cardiology",
+    "physiotherapy",
+    "orthopedics",
+    "dermatology",
+    "radiology",
+    "anatomy",
+    "physiology",
+    "pathology",
+    "kannada",
+    "hindi",
+    "english",
+    "arunachal pradesh",
+    "east sikkim",
+)
+
+NOTICE_PATTERNS = (
+    r"\bcourses?\s*-\s*20\d{2}\b",
+    r"\bpost\s+baccalaureate\b",
+    r"\bcounsel(?:l)?ing\b",
+    r"\bseat\s+matrix\b",
+    r"\bprospectus\b",
+    r"\bbrochure\b",
+    r"\bnotification\b",
+    r"\bapplication\s+form\b",
+    r"\bm\.?sc\s+nursing\s*/\s*mpt\b",
+)
+
+DIRECTORY_PATH_RE = re.compile(
+    r"/(?:master-of-physiotherapy|physiotherapy|bpt|mpt)/[^/?#]*-(?:colleges|universities|institutes)(?:/|$)",
+    re.IGNORECASE,
 )
 
 DEFAULT_SOURCES = [
@@ -210,18 +254,40 @@ def fetch_html_with_fallback(source: dict[str, Any]) -> str:
     raise SourceFetchError("; ".join(errors) or "No fetch method succeeded")
 
 
+def looks_like_notice_or_portal(text: str) -> bool:
+    lowered = clean_text(text).lower()
+    return any(re.search(pat, lowered) for pat in NOTICE_PATTERNS)
+
+
 def is_valid_college_name(name: str) -> bool:
     cleaned = clean_text(name)
     lowered = cleaned.lower()
 
-    if re.search(r"-\s*\[\s*\d+\s*\]$", cleaned) or re.search(r"\(\s*\d+\s*\)$", cleaned):
+    if looks_like_notice_or_portal(cleaned):
         return False
 
-    filter_labels = ("view all", "filter", "sort by", "show all", "select all")
-    if any(label in lowered for label in filter_labels):
+    # Reject facet counts like "Raichur - [ 1 ]" or "Physiotherapy - (338)"
+    if re.search(r"[-–—:]?\s*[\[\(]\s*\d+\s*[\]\)]", cleaned):
         return False
 
-    return any(keyword in lowered for keyword in INSTITUTION_KEYWORDS)
+    if lowered.startswith(NON_COLLEGE_PREFIXES) and not any(
+        k in lowered for k in ("college", "university", "institute", "school", "academy", "hospital")
+    ):
+        return False
+
+    # Reject plural directory/listing labels
+    if re.search(r"\b(colleges|universities|institutes)\s+in\b", lowered):
+        return False
+    if lowered.endswith((" colleges", " universities", " institutes")):
+        return False
+
+    if any(k in lowered for k in ("view all", "filter", "sort by", "show all", "select all")):
+        return False
+
+    if len(cleaned) < 12:
+        return False
+
+    return any(k in lowered for k in INSTITUTION_KEYWORDS)
 
 
 def normalize_college_type(raw_type: str | None, context_text: str = "") -> str:
@@ -324,7 +390,6 @@ def parse_rss_source(source: dict[str, Any]) -> list[dict[str, Any]]:
         feed_text = fetch_html_with_fallback(source)
         feed = feedparser.parse(feed_text)
     except Exception:
-        # Last-resort compatibility path for feeds that require feedparser's own transport.
         feed = feedparser.parse(source["url"])
     items: list[dict[str, Any]] = []
     for entry in feed.entries:
@@ -363,6 +428,12 @@ def parse_html_source(source: dict[str, Any]) -> list[dict[str, Any]]:
 
         if href.lower().endswith(".pdf"):
             print(f"[PDF] Prospectus link found for {text or 'college'}: {href}", file=sys.stderr)
+
+        parsed_href = urlparse(href)
+        if any(k in parsed_href.query.lower() for k in ("city=", "state=", "spec=", "facet=", "page=")):
+            continue
+        if DIRECTORY_PATH_RE.search(parsed_href.path):
+            continue
 
         if len(text) < 8 or not is_physio_relevant(f"{text} {href}"):
             continue
@@ -413,7 +484,6 @@ def parse_inr_amount(text: str) -> int | None:
 
 def extract_details_from_text(text: str, source: dict[str, Any] | None = None) -> dict[str, Any]:
     cleaned = clean_text(text)
-    lowered = cleaned.lower()
 
     total_seats: int | None = None
     seat_patterns = (
@@ -434,7 +504,10 @@ def extract_details_from_text(text: str, source: dict[str, Any] | None = None) -
 
     def extract_fee(keywords: tuple[str, ...]) -> int | None:
         keyword_pattern = "|".join(re.escape(keyword) for keyword in keywords)
-        pattern = rf"(?:{keyword_pattern})[^\n{{<>}}]{{0,80}}?((?:₹|rs\.?|inr)?\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:lakh(?:s)?|lac(?:s)?|crore(?:s)?|k)?)"
+        pattern = (
+            rf"(?:{keyword_pattern})[^\n{{<>}}]{{0,80}}?"
+            r"((?:₹|rs\.?|inr)?\s*[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:lakh(?:s)?|lac(?:s)?|crore(?:s)?|k)?)"
+        )
         match = re.search(pattern, cleaned, flags=re.IGNORECASE)
         return parse_inr_amount(match.group(1)) if match else None
 
@@ -487,15 +560,13 @@ def insert_colleges(supabase_url: str, service_key: str, rows: list[dict[str, An
     base_headers = supabase_headers(service_key)
     prefer = "return=minimal"
 
-    # Enable only when mpt_colleges has a matching UNIQUE constraint.
-    # Set SUPABASE_MERGE_DUPLICATES=1 to use resolution=merge-duplicates.
     if os.environ.get("SUPABASE_MERGE_DUPLICATES", "0") == "1":
         prefer = "resolution=merge-duplicates,return=minimal"
 
     inserted = 0
     batch_size = 100
     for start in range(0, len(rows), batch_size):
-        batch = rows[start:start + batch_size]
+        batch = rows[start : start + batch_size]
         headers = dict(base_headers)
         headers["Prefer"] = prefer
 
@@ -651,6 +722,12 @@ def main() -> None:
             existing_keys.add(url_key)
             existing_keys.add(name_key)
             new_rows.append(row)
+
+    if os.environ.get("DRY_RUN", "0") == "1":
+        print(f"[DRY_RUN] Would insert {len(new_rows)} row(s).")
+        for row in new_rows[:10]:
+            print(json.dumps(row, ensure_ascii=False))
+        return
 
     inserted = insert_colleges(supabase_url, service_key, new_rows)
     print(f"Inserted {inserted} new AWAITING_VERIFICATION MPT college(s).")

@@ -22,18 +22,18 @@ import type { GovtJob, MptCollege } from "@/types/physiopath";
 interface PrivateJobPreview {
   id: string;
   designation: string;
-  hospital_name: string;
-  state: string;
-  city: string | null;
-  is_salary_verified: boolean;
+  company: string | null;
+  location: string | null;
+  salary_min: number | null;
+  salary_max: number | null;
 }
 
 interface UpdatePreview {
   id: string;
   title: string;
   category: string;
-  organization: string | null;
-  published_at: string;
+  source_name: string | null;
+  published_at: string | null;
 }
 
 const QUICK_ACCESS = [
@@ -54,11 +54,13 @@ export default function DashboardPage() {
   const [preferredSpec, setPreferredSpec] = useState<string | null>(null);
 
   const [govtJobs, setGovtJobs] = useState<GovtJob[]>([]);
+  const [verifiedGovtJobCount, setVerifiedGovtJobCount] = useState(0);
   const [privateJobs, setPrivateJobs] = useState<PrivateJobPreview[]>([]);
   const [colleges, setColleges] = useState<MptCollege[]>([]);
   const [updates, setUpdates] = useState<UpdatePreview[]>([]);
   const [bookmarkCount, setBookmarkCount] = useState(0);
   const [quizCount, setQuizCount] = useState(0);
+  const [verifiedUpdateCount, setVerifiedUpdateCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -73,17 +75,20 @@ export default function DashboardPage() {
       if (!active) return;
 
       if (user) {
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("full_name, role, preferred_state, preferred_specialization")
-          .eq("id", user.id)
-          .single();
+        const [{ data: profile }, { data: isAdmin }] = await Promise.all([
+          supabase
+            .from("profiles")
+            .select("full_name, preferred_state, preferred_specialization")
+            .eq("id", user.id)
+            .single(),
+          supabase.rpc("is_current_user_admin"),
+        ]);
 
-        if (active && profile) {
-          setDisplayName(profile.full_name?.trim() || user.email?.split("@")[0] || "Physiotherapist");
-          setIsAdmin(profile.role === "admin");
-          setPreferredState(profile.preferred_state);
-          setPreferredSpec(profile.preferred_specialization);
+        if (active) {
+          setDisplayName(profile?.full_name?.trim() || user.email?.split("@")[0] || "Physiotherapist");
+          setIsAdmin(isAdmin === true);
+          setPreferredState(profile?.preferred_state ?? null);
+          setPreferredSpec(profile?.preferred_specialization ?? null);
         }
 
         const [{ count: savedTotal }, { count: attemptsTotal }] = await Promise.all([
@@ -100,7 +105,7 @@ export default function DashboardPage() {
         }
       }
 
-      const [govtRes, privRes, collegeRes, updatesRes] = await Promise.all([
+      const [govtRes, privRes, collegeRes, updatesRes, govtCountRes, updatesCountRes] = await Promise.all([
         supabase
           .from("govt_jobs")
           .select("*")
@@ -109,7 +114,7 @@ export default function DashboardPage() {
           .limit(4),
         supabase
           .from("private_jobs")
-          .select("id, designation, hospital_name, state, city, is_salary_verified")
+          .select("id, designation, company, location, salary_min, salary_max")
           .eq("verification_status", "VERIFIED")
           .order("created_at", { ascending: false })
           .limit(4),
@@ -120,17 +125,28 @@ export default function DashboardPage() {
           .order("name")
           .limit(4),
         supabase
-          .from("updates_news")
-          .select("id, title, category, organization, published_at")
+          .from("physio_updates")
+          .select("id, title, category, source_name, published_at")
+          .eq("verification_status", "VERIFIED")
           .order("published_at", { ascending: false })
           .limit(5),
+        supabase
+          .from("govt_jobs")
+          .select("id", { count: "exact", head: true })
+          .eq("verification_status", "VERIFIED"),
+        supabase
+          .from("physio_updates")
+          .select("id", { count: "exact", head: true })
+          .eq("verification_status", "VERIFIED"),
       ]);
 
       if (!active) return;
       if (govtRes.data) setGovtJobs(govtRes.data as GovtJob[]);
+      setVerifiedGovtJobCount(govtCountRes.count ?? 0);
       if (privRes.data) setPrivateJobs(privRes.data as PrivateJobPreview[]);
       if (collegeRes.data) setColleges(collegeRes.data as MptCollege[]);
       if (updatesRes.data) setUpdates(updatesRes.data as UpdatePreview[]);
+      setVerifiedUpdateCount(updatesCountRes.count ?? 0);
       setLoading(false);
     }
 
@@ -201,14 +217,14 @@ export default function DashboardPage() {
               <span>Verified Govt Listings</span>
               <Landmark className="h-4 w-4 text-teal" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-navy">{govtJobs.length}</p>
+            <p className="mt-2 text-2xl font-bold text-navy">{verifiedGovtJobCount}</p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span>Latest Notifications</span>
               <Bell className="h-4 w-4 text-teal" />
             </div>
-            <p className="mt-2 text-2xl font-bold text-navy">{updates.length}</p>
+            <p className="mt-2 text-2xl font-bold text-navy">{verifiedUpdateCount}</p>
           </div>
         </section>
 
@@ -283,7 +299,7 @@ export default function DashboardPage() {
                       <p className="text-sm font-medium text-navy">{u.title}</p>
                       <p className="text-xs text-slate-500">
                         {u.category}
-                        {u.organization ? ` · ${u.organization}` : ""}
+                        {u.source_name ? ` · ${u.source_name}` : ""}
                       </p>
                     </li>
                   ))}
@@ -308,12 +324,13 @@ export default function DashboardPage() {
                       <div>
                         <p className="text-sm font-medium text-navy">{job.designation}</p>
                         <p className="text-xs text-slate-500">
-                          {job.hospital_name} · {job.city ? `${job.city}, ` : ""}
-                          {job.state}
+                          {job.company || "Company not listed"} · {job.location || "Location not listed"}
                         </p>
                       </div>
                       <span className="rounded-full bg-teal/10 px-2 py-0.5 text-[11px] font-medium text-teal-dark">
-                        {job.is_salary_verified ? "Verified Pay" : "Unverified Pay"}
+                        {job.salary_min != null
+                          ? `₹${job.salary_min.toLocaleString("en-IN")}${job.salary_max != null ? `–₹${job.salary_max.toLocaleString("en-IN")}` : ""}`
+                          : "Salary not listed"}
                       </span>
                     </li>
                   ))}
@@ -324,9 +341,9 @@ export default function DashboardPage() {
             {/* MPT Admissions Preview */}
             <div className="rounded-xl border border-slate-200 bg-white p-5">
               <div className="mb-3 flex items-center justify-between">
-                <h3 className="text-sm font-bold text-navy">MPT Colleges & Comparison</h3>
-                <Link href="/compare" className="inline-flex items-center gap-1 text-xs font-semibold text-teal">
-                  Compare up to 4 <ArrowRight className="h-3.5 w-3.5" />
+                <h3 className="text-sm font-bold text-navy">MPT Colleges</h3>
+                <Link href="/mpt-admissions" className="inline-flex items-center gap-1 text-xs font-semibold text-teal">
+                  View all <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </div>
               {colleges.length === 0 ? (

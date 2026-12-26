@@ -1,14 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
 import {
   LayoutDashboard,
   Landmark,
   Building2,
   GraduationCap,
-  GitCompare,
   ClipboardCheck,
   FileQuestion,
   Bell,
@@ -26,7 +26,6 @@ const NAV_ITEMS = [
   { label: "Govt Jobs", href: "/govt-jobs", icon: Landmark },
   { label: "Private Jobs", href: "/private-jobs", icon: Building2 },
   { label: "MPT Admissions", href: "/mpt-admissions", icon: GraduationCap },
-  { label: "College Comparison", href: "/compare", icon: GitCompare },
   { label: "Quiz Prep", href: "/quiz", icon: ClipboardCheck },
   { label: "PYQs", href: "/pyqs", icon: FileQuestion },
   { label: "Latest Updates", href: "/updates", icon: Bell },
@@ -44,8 +43,42 @@ export function AppShell({
   unreadCount?: number;
 }) {
   const pathname = usePathname();
+  const supabase = createClient();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [detectedAdmin, setDetectedAdmin] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function checkAdmin() {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!active) return;
+      if (!user) {
+        setDetectedAdmin(false);
+        return;
+      }
+
+      const { data, error } = await supabase.rpc("is_current_user_admin");
+      if (active) setDetectedAdmin(!error && data === true);
+    }
+
+    void checkAdmin();
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "INITIAL_SESSION") return;
+      setTimeout(() => void checkAdmin(), 0);
+    });
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, [supabase]);
+
+  const showAdminLink = isAdmin || detectedAdmin;
 
   const SidebarContent = (
     <div className="flex h-full flex-col bg-navy text-white">
@@ -99,7 +132,7 @@ export function AppShell({
           );
         })}
 
-        {isAdmin && (
+        {showAdminLink && (
           <Link
             href="/admin"
             onClick={() => setMobileOpen(false)}

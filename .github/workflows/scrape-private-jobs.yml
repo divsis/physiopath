@@ -1,0 +1,42 @@
+name: Scrape Private Physiotherapy Jobs
+
+on:
+  schedule:
+    - cron: "30 4 * * *" # Once daily (UTC), offset from other scrapers
+  workflow_dispatch:
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run private physiotherapy job monitor
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          PRIVATE_JOBS_TABLE: ${{ vars.PRIVATE_JOBS_TABLE || 'private_jobs' }}
+          JOBSPY_SITES: ${{ vars.JOBSPY_SITES || 'indeed,naukri' }}
+          PRIVATE_JOB_LOCATION: ${{ vars.PRIVATE_JOB_LOCATION || 'India' }}
+          PRIVATE_SEARCH_TERMS: ${{ vars.PRIVATE_SEARCH_TERMS }}
+          PRIVATE_JOB_HOURS_OLD: ${{ vars.PRIVATE_JOB_HOURS_OLD || '72' }}
+          PRIVATE_JOB_RESULTS_PER_TERM: ${{ vars.PRIVATE_JOB_RESULTS_PER_TERM || '25' }}
+          JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          PRIVATE_JOB_SOURCES_JSON: ${{ secrets.PRIVATE_JOB_SOURCES_JSON }}
+        run: python scripts/scrape_private_jobs.py

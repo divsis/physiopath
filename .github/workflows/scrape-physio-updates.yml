@@ -1,0 +1,37 @@
+name: Scrape Physiotherapy News & Research Updates
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # Once daily (UTC), offset from job and MPT scrapers
+  workflow_dispatch:
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run physiotherapy updates monitor
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          PHYSIO_UPDATES_TABLE: ${{ vars.PHYSIO_UPDATES_TABLE || 'physio_updates' }}
+          PUBMED_PHYSIO_QUERY: ${{ vars.PUBMED_PHYSIO_QUERY }}
+          PHYSIO_UPDATE_SOURCES_JSON: ${{ secrets.PHYSIO_UPDATE_SOURCES_JSON || vars.PHYSIO_UPDATE_SOURCES_JSON }}
+          NCBI_API_KEY: ${{ secrets.NCBI_API_KEY }}
+          NCBI_EMAIL: ${{ secrets.NCBI_EMAIL || vars.NCBI_EMAIL }}
+        run: python scripts/scrape_physio_updates.py
